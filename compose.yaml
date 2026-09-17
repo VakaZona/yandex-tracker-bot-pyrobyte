@@ -1,0 +1,15 @@
+services:
+  bot:
+    build:
+      context: ./backend
+    environment:
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_ALLOWED_USER_ID: ${TELEGRAM_ALLOWED_USER_ID:-}
+      TRACKER_TOKEN: ${TRACKER_TOKEN:-}
+      TRACKER_ORG_ID: ${TRACKER_ORG_ID:-}
+      TRACKER_USER: ${TRACKER_USER:-}
+      TRACKER_ORG_HEADER: ${TRACKER_ORG_HEADER:-360}
+      TIMEZONE: ${TIMEZONE:-Asia/Barnaul}
+      DAILY_TARGET_MINUTES: ${DAILY_TARGET_MINUTES:-480}
+      NON_WORKING_DATES: ${NON_WORKING_DATES:-}
+    restart: unless-stopped
