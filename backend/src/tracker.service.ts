@@ -1,4 +1,10 @@
-import { BadGatewayException, Injectable } from '@nestjs/common';
+import { BadGatewayException, HttpException, HttpStatus, Injectable } from '@nestjs/common';
+
+export class TrackerRateLimitException extends HttpException {
+  constructor() {
+    super('Tracker временно ограничил частоту запросов. Попробуйте получить отчёт позже.', HttpStatus.TOO_MANY_REQUESTS);
+  }
+}
 
 type TrackerWorklog = { id: string | number; start: string; duration: string; issue: { key: string; display: string } };
 type Item = { id: string; issueKey: string; issueName: string; minutes: number };
@@ -47,6 +53,8 @@ function monday(date: string): string {
 
 @Injectable()
 export class TrackerService {
+  private requestQueue: Promise<void> = Promise.resolve();
+  private nextRequestAt = 0;
   private readonly zone = process.env.TIMEZONE || 'Asia/Barnaul';
   private readonly target = Number(process.env.DAILY_TARGET_MINUTES || MINUTES_PER_DAY);
   private readonly nonWorkingDates = new Set((process.env.NON_WORKING_DATES || '').split(',').map(value => value.trim()).filter(Boolean));
@@ -112,9 +120,41 @@ export class TrackerService {
     const params = new URLSearchParams({ createdBy: user });
     params.append('createdAt', `from:${from.toISOString()}`);
     params.append('createdAt', `to:${to.toISOString()}`);
-    const response = await fetch(`https://api.tracker.yandex.net/v3/worklog?${params}`, { headers });
-    if (!response.ok) throw new BadGatewayException(`Tracker API вернул ${response.status}. Проверьте токен, организацию и пользователя.`);
+    const response = await this.request(`https://api.tracker.yandex.net/v3/worklog?${params}`, headers);
     return await response.json() as TrackerWorklog[];
+  }
+
+  private request(url: string, headers: Record<string, string>): Promise<Response> {
+    // Share pacing and cooldown across reports, including concurrent button presses.
+    const pending = this.requestQueue.then(async () => {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const delay = Math.max(0, this.nextRequestAt - Date.now());
+        // A long server cooldown should not keep a Telegram handler waiting.
+        if (delay > 30_000) throw new TrackerRateLimitException();
+        if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+        this.nextRequestAt = Date.now() + 150;
+        const response = await fetch(url, { headers });
+        if (response.ok) return response;
+        await response.body?.cancel();
+        if (response.status === 429) {
+          const retryAfter = response.headers.get('Retry-After');
+          const seconds = retryAfter?.trim() ? Number(retryAfter) : NaN;
+          const retryAt = Number.isFinite(seconds)
+            ? Date.now() + Math.max(0, seconds) * 1_000
+            : Date.parse(retryAfter || '');
+          this.nextRequestAt = Math.max(this.nextRequestAt, retryAt || 0, Date.now() + 1_000 * 2 ** attempt);
+          if (attempt === 2) throw new TrackerRateLimitException();
+          continue;
+        }
+        const hint = response.status === 401 || response.status === 403
+          ? ' Проверьте токен, организацию и права пользователя.'
+          : '';
+        throw new BadGatewayException(`Tracker API вернул ${response.status}.${hint}`);
+      }
+      throw new TrackerRateLimitException();
+    });
+    this.requestQueue = pending.then(() => undefined, () => undefined);
+    return pending;
   }
 
   private headers(): Record<string, string> {
@@ -123,8 +163,7 @@ export class TrackerService {
   }
 
   private async currentUser(headers: Record<string, string>): Promise<string> {
-    const response = await fetch('https://api.tracker.yandex.net/v3/myself', { headers });
-    if (!response.ok) throw new BadGatewayException(`Не удалось определить пользователя Tracker: ${response.status}. Проверьте токен и ID организации.`);
+    const response = await this.request('https://api.tracker.yandex.net/v3/myself', headers);
     const user = await response.json() as { id?: string; login?: string };
     if (!user.id && !user.login) throw new BadGatewayException('Tracker не вернул идентификатор текущего пользователя.');
     return user.id || user.login!;

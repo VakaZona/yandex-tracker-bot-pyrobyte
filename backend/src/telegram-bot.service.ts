@@ -1,6 +1,6 @@
 import { Injectable, Logger, OnApplicationShutdown, OnModuleInit } from '@nestjs/common';
 import { Context, Markup, Telegraf } from 'telegraf';
-import { Report, ReportPeriod, TrackerService } from './tracker.service';
+import { Report, ReportPeriod, TrackerRateLimitException, TrackerService } from './tracker.service';
 
 const BUTTONS: Record<string, ReportPeriod> = {
   'Получить отчёт за сегодня': 'today',
@@ -45,7 +45,9 @@ export class TelegramBotService implements OnModuleInit, OnApplicationShutdown {
         await this.sendReport(ctx, this.formatReport(report));
       } catch (error) {
         this.logger.error('Не удалось сформировать отчёт.', error instanceof Error ? error.stack : String(error));
-        await ctx.reply('Не удалось получить данные из Tracker. Проверьте настройки и попробуйте ещё раз.', this.menu());
+        await ctx.reply(error instanceof TrackerRateLimitException
+          ? error.message
+          : 'Не удалось получить данные из Tracker. Попробуйте ещё раз позже; если ошибка повторяется, проверьте настройки.', this.menu());
       }
     });
     this.bot.catch((error) => this.logger.error('Ошибка Telegram-бота.', error));
